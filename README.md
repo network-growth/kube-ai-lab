@@ -1,0 +1,70 @@
+# kube-ai-lab
+
+VirtualBox VM 한 대에 **kubeadm으로 쿠버네티스 클러스터를 직접 구축**하고, 그 위에 **AI 추론 서비스(Ollama)**와 **AI 게이트웨이(Gateway API Inference Extension)**를 올려보는 프로젝트.
+
+## 목표
+
+- 관리형 쿠버네티스나 minikube 없이 클러스터를 직접 세우면서 각 구성요소의 역할을 이해한다.
+- 2026년 쿠버네티스의 핵심 화두인 **AI 추론 워크로드**를 작은 규모로 직접 운영해본다.
+- 일반 라우팅과 **모델·서버 상태를 보고 판단하는 라우팅**을 비교해서, Inference Extension이 왜 필요한지 체감한다.
+
+## 환경
+
+| 항목 | 값 |
+|---|---|
+| 하이퍼바이저 | VirtualBox (Windows 호스트) |
+| VM | `kube` / Ubuntu Server 24.04 LTS / 2 vCPU / 4GB RAM / 50GB |
+| 네트워크 | NAT + 포트포워딩 (호스트 2222 → 게스트 22) |
+| 쿠버네티스 | v1.36.7 (kubeadm, 단일 노드) |
+| 컨테이너 런타임 | containerd (SystemdCgroup = true) |
+| CNI | Cilium 1.20.3 (`ipam.mode=kubernetes`) |
+| Pod CIDR | `10.244.0.0/16` |
+
+## 진행 단계
+
+| 단계 | 내용 | 상태 | 문서 |
+|---|---|---|---|
+| 1 | VM 준비 · containerd · kubeadm 클러스터 · Cilium | ✅ | [01-cluster-setup](docs/01-cluster-setup.md) |
+| 2 | 첫 앱 배포: Deployment · Service · 자가 치유 | ✅ | [02-first-app](docs/02-first-app.md) |
+| 3 | Ollama 추론 서버 (PV/PVC, 리소스 제한, readinessProbe) | 🔄 | [03-ollama](docs/03-ollama.md) |
+| 4 | 일반 Gateway API로 추론 서버 라우팅 | ⏳ | |
+| 5 | Gateway API Inference Extension (vLLM 시뮬레이터) | ⏳ | |
+| 6 | 오토스케일링 · AI 지표 관측 | ⏳ | |
+
+## 구조
+
+```
+kube-ai-lab/
+├── README.md
+├── docs/                   # 단계별 정리 문서
+│   ├── 01-cluster-setup.md
+│   ├── 02-first-app.md
+│   ├── 03-ollama.md
+│   └── troubleshooting.md  # 겪은 장애와 해결
+├── scripts/                # 클러스터 구축 스크립트
+│   ├── 01-node-prep.sh
+│   ├── 02-install-containerd.sh
+│   ├── 03-install-kubeadm.sh
+│   └── 04-init-cluster.sh
+└── manifests/              # 쿠버네티스 YAML
+    ├── 01-nginx/
+    └── 02-ollama/
+```
+
+## 빠른 재현
+
+```bash
+# VM 안에서 순서대로 실행
+sudo bash scripts/01-node-prep.sh
+sudo bash scripts/02-install-containerd.sh
+sudo bash scripts/03-install-kubeadm.sh
+bash scripts/04-init-cluster.sh        # 일반 사용자로 실행 (내부에서 sudo 사용)
+```
+
+## 겪은 문제
+
+자세한 내용은 [troubleshooting.md](docs/troubleshooting.md).
+
+- fstab의 swap 줄이 **탭**으로 구분돼 있어 `sed '/ swap /'` 패턴이 매칭되지 않음 → 재부팅 후 swap 부활, kubelet 기동 실패
+- VirtualBox가 Windows 메모리 무결성(Hyper-V) 위에서 느린 모드로 동작 → soft lockup, 리더 선출 실패로 컨트롤 플레인 재시작
+- `kubeadm init` 중복 실행, apt 저장소 `NO_PUBKEY`, SSH `REMOTE HOST IDENTIFICATION HAS CHANGED`
