@@ -142,3 +142,43 @@ ssh-keygen -R "[127.0.0.1]:2222"
 **원인:** 재부팅으로 컨테이너는 모두 꺼졌지만 API 서버에는 이전 파드 기록이 남아 있다. kubelet이 다시 올라와 상태를 확인하기 전까지 Unknown으로 표시된다.
 
 **해결:** Cilium이 준비되면 자동으로 정리된다. 오래 남으면 `kubectl delete pod -l app=web` → Deployment가 새로 생성.
+
+---
+
+## 7. Ollama 파드가 25분 동안 `ContainerCreating`
+
+**원인:** `ollama/ollama` 이미지에 GPU 라이브러리가 포함돼 압축 해제 후 5GB 이상. 느린 VM에서 다운로드 + 압축 해제에 오래 걸림.
+
+**확인 방법**
+
+```bash
+kubectl describe pod -n ai -l app=ollama | tail -n 10      # 마지막 이벤트가 Pulling이면 진행 중
+sudo du -sh /var/lib/containerd/io.containerd.content.v1.content/ingest/
+sudo du -sh /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/
+```
+
+| ingest | overlayfs | 상태 |
+|---|---|---|
+| 증가 | - | 다운로드 중 |
+| 비어 있음(4.0K) | 증가 | 압축 해제 중 |
+| 그대로 | 그대로 | 멈춤 → 파드 삭제로 재시작 (받은 조각은 이어받음) |
+
+배포 직후의 `FailedScheduling: pod has unbound immediate PersistentVolumeClaims`는 PVC와 Deployment를 동시에 만들어서 생긴 일시적 경고. 바로 다음에 `Scheduled`가 나오면 무시해도 된다.
+
+---
+
+## 8. JSON 응답이 중간에 잘림
+
+**증상**
+
+```
+"response":"우리는 \"
+```
+
+**원인:** 답변 안의 따옴표는 JSON에서 `\"`로 이스케이프된다. `grep -o '"response":"[^"]*"'`의 `[^"]*`가 그 따옴표에서 멈췄다.
+
+**해결:** JSON은 JSON 파서로 다룬다.
+
+```bash
+... | python3 -c 'import sys, json; print(json.load(sys.stdin)["response"])'
+```
