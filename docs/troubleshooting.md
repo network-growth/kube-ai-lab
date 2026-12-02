@@ -199,3 +199,110 @@ sudo du -sh /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/
 **해결:** 조치 불필요. `jobs`로 살아 있는 작업을 확인하고, 끌 때는 `kill %1`.
 
 같은 이유로 port-forward 포트를 8081로 정했다. 8080은 Cilium 게이트웨이(hostNetwork)가 VM 포트를 직접 쓰고 있다.
+
+---
+
+## 10. Prometheus가 `Completed (Exit 0)`으로 반복 재시작
+
+**증상:** 브라우저에서 Prometheus가 무한 로딩. 파드 RESTARTS 증가.
+
+```
+Last State:  Terminated
+  Reason:    Completed
+  Exit Code: 0
+```
+
+**원인:** `OOMKilled`도 에러 종료도 아닌 **정상 종료**. kubelet이 종료 신호를 보냈다는 뜻이며, VM이 멈춘 사이 liveness 검사(`/-/healthy`)가 연속 실패해서 재시작당한 것.
+
+**해결:** 검사를 끄지 않고, 이 VM의 멈춤을 견딜 만큼만 완화. `--reuse-values`로 기존 설정 유지.
+
+```bash
+helm upgrade prometheus prometheus-community/prometheus -n monitoring --reuse-values \
+  --set server.livenessProbeTimeout=30 \
+  --set server.livenessProbeFailureThreshold=6 \
+  --set server.global.scrape_interval=15s
+```
+
+---
+
+## 11. `kubectl port-forward`가 살아 있는데 연결이 안 됨
+
+**증상:** `jobs`에는 `Running`인데 브라우저는 무한 로딩. SSH 창에 `channel 3: open failed: connect failed: Connection refused`.
+
+**원인:** port-forward는 대상 컨테이너가 재시작되면 연결이 끊긴 채로 프로세스만 남는다. 연결 경로가 `브라우저 → SSH 터널 → VM:9090 → port-forward → 파드`로 길어서 한 곳만 끊겨도 전체가 멈춘다.
+
+**해결:** SSH 터널의 목적지를 Service ClusterIP로 지정해 port-forward를 제거.
+
+```powershell
+ssh -p 2222 -L 9090:<ClusterIP>:80 www@127.0.0.1
+```
+
+SSH `-L`의 목적지는 VM이 접근할 수 있는 주소면 어디든 된다. 노드는 ClusterIP에 바로 닿는다.
+
+---
+
+## 12. HPA `TARGETS <unknown>` — KEDA가 Prometheus 값을 못 가져옴
+
+**증상**
+
+```
+FailedGetExternalMetric ... error when getting metric values metric:s0-prometheus encountered error
+... the server was unable to return a response in the time allotted
+```
+
+**확인 순서:** `Prometheus → KEDA → HPA` 중 어디가 막혔는지 구간별로.
+
+```bash
+kubectl get hpa -n ai                                          # <unknown>이면 값 미수신
+kubectl get apiservice v1beta1.external.metrics.k8s.io         # KEDA → HPA 다리 (AVAILABLE True)
+kubectl logs -n keda deploy/keda-operator --tail=200 | grep -i -E "error|prometheus" | tail -n 5
+```
+
+**원인:** KEDA operator 로그에 apiserver(`10.96.0.1:443`) 응답 지연으로 리더 선출 실패. VM 과부하로 KEDA가 제때 동작하지 못함.
+
+**해결:** 오토스케일링 테스트에 필요 없는 컴포넌트를 0개로 줄이고 KEDA operator 재시작.
+
+```bash
+kubectl scale deployment -n ai inference-gateway sim-pool-epp vllm-sim-slow --replicas=0
+kubectl rollout restart deployment/keda-operator -n keda
+```
+
+값을 못 받는 동안 HPA는 파드 수를 바꾸지 않는다.
+
+---
+
+## 13. HPA가 `0/2`인데 40분 넘게 축소 안 됨
+
+**증상**
+
+```
+AbleToScale  True  ScaleDownStabilized  recent recommendations were higher than current one,
+                                        applying the highest recent recommendation
+```
+
+**원인 1:** HPA는 줄일 때 최근 5분간 추천값 중 최댓값을 쓴다. VM 멈춤으로 지표 수신이 간헐적으로 실패하면서 5분 연속 조건을 계속 채우지 못한 것으로 추정.
+
+**원인 2:** 안정화 시간을 줄이려고 ScaledObject에 추가한 필드명이 `horizontalPodAutosalerConfig`(**c 누락**)였다. 쿠버네티스는 모르는 필드가 있으면 apply 자체를 거부해서 설정이 반영되지 않았다.
+
+**확인:** 설정이 실제 HPA에 들어갔는지 직접 조회.
+
+```bash
+kubectl get hpa keda-hpa-vllm-sim-scaler -n ai \
+  -o jsonpath='{.spec.behavior.scaleDown.stabilizationWindowSeconds}{"\n"}'
+```
+
+비어 있으면 반영 안 된 것. 오타 수정 후 `60`이 나오고 1~2분 안에 3대 → 1대로 축소됐다.
+
+**교훈:** apply 출력의 에러를 확인하고, 적용 결과를 실제 리소스에서 조회한다.
+
+---
+
+## 14. `kubectl get -w`가 에러를 내고 종료
+
+```
+unable to decode an event from the watch stream: http2: client connection lost
+```
+
+**원인:** `-w`는 apiserver와 연결을 계속 열어두는 방식이라 VM이 멈추면 끊긴다. 클러스터 문제가 아니라 지켜보던 연결만 끊긴 것.
+
+**해결:** 다시 실행. 또는 `-w` 없이 주기적으로 조회.
