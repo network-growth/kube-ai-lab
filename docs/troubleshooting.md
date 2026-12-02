@@ -182,3 +182,20 @@ sudo du -sh /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/
 ```bash
 ... | python3 -c 'import sys, json; print(json.load(sys.stdin)["response"])'
 ```
+
+---
+
+## 9. port-forward 중복 실행 → `Exit 1`
+
+**증상**
+
+```
+[1]-  Running   kubectl port-forward -n ai svc/inference-gateway 8081:80 ...
+[2]+  Exit 1    kubectl port-forward -n ai svc/inference-gateway 8081:80 ...
+```
+
+**원인:** 8081을 이미 `[1]`이 사용 중이라 `[2]`가 포트를 열지 못하고 종료. 에러 메시지는 `> /dev/null 2>&1`로 버려져 보이지 않았다.
+
+**해결:** 조치 불필요. `jobs`로 살아 있는 작업을 확인하고, 끌 때는 `kill %1`.
+
+같은 이유로 port-forward 포트를 8081로 정했다. 8080은 Cilium 게이트웨이(hostNetwork)가 VM 포트를 직접 쓰고 있다.
