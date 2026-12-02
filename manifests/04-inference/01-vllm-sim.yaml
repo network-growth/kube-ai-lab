@@ -13,6 +13,9 @@ spec:
       labels:
         app: vllm-sim
         inference.networking.k8s.io/engine-type: vllm
+      annotations:
+        prometheus.io/scrape: "true"   # Prometheus가 이 파드의 지표를 수집
+        prometheus.io/port: "8000"     # 지표 포트 (경로는 기본 /metrics)
     spec:
       containers:
         - name: vllm-sim
