@@ -47,7 +47,45 @@ kubectl exec -n ai deploy/ollama -- ollama pull qwen2.5:0.5b
 OLLAMA_IP=$(kubectl get svc ollama -n ai -o jsonpath='{.spec.clusterIP}')
 curl -s http://$OLLAMA_IP:11434/api/generate \
   -d '{"model":"qwen2.5:0.5b","prompt":"쿠버네티스를 한 문장으로 설명해줘","stream":false}' \
-  | grep -o '"response":"[^"]*"'
+  | python3 -c 'import sys, json; print(json.load(sys.stdin)["response"])'
 ```
 
-CPU 추론이라 응답에 수십 초가 걸릴 수 있다.
+- 응답은 JSON이다. 답변 안에 따옴표가 있으면 `\"`로 이스케이프되므로 `grep`으로 자르면 중간에서 끊긴다. JSON 파서로 꺼낸다.
+- 첫 요청은 모델을 메모리에 올리는 시간까지 포함돼 1분 이상 걸릴 수 있다.
+
+## 동작 확인
+
+| 확인 | 결과 |
+|---|---|
+| `kubectl get pv,pvc -n ai` | 둘 다 `Bound`, RECLAIM POLICY `Retain` (PVC를 지워도 모델 파일 유지) |
+| `kubectl get pods -n ai` | `1/1 Running` — readinessProbe 통과 |
+| `ollama list` (컨테이너 안) | `qwen2.5:0.5b  397 MB` |
+| `du -sh /data/ollama` (VM) | `380M` — 컨테이너의 `/root/.ollama`가 VM 디스크에 저장됨 (MB=10⁶, du의 M=2²⁰ 차이) |
+
+첫 배포 시 `ollama/ollama` 이미지가 압축 해제 후 **5GB 이상**이라 `ContainerCreating`이 약 25분 걸렸다 (GPU 라이브러리 포함). 진행 여부는 아래로 확인했다.
+
+```bash
+sudo du -sh /var/lib/containerd/io.containerd.content.v1.content/ingest/       # 다운로드 중이면 증가
+sudo du -sh /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/       # 압축 해제 중이면 증가
+```
+
+## 모델 크기의 한계
+
+0.5B 모델은 한국어 질문에 사실과 다른 답(환각)을 자주 낸다. 영어로 질문하면 정확도가 확연히 나아진다 (학습 데이터 비중 차이). 이 프로젝트의 목적은 답변 품질이 아니라 **추론 서비스를 쿠버네티스로 운영하는 구조**이므로 모델은 그대로 둔다. 더 큰 모델은 4GB RAM VM에서 메모리 제한(2Gi)에 걸린다.
+
+## AI 추론 지표
+
+Ollama 응답에는 추론 성능 지표가 포함된다.
+
+```bash
+curl -s http://$OLLAMA_IP:11434/api/generate -d '{"model":"qwen2.5:0.5b","prompt":"안녕","stream":false}' \
+  | python3 -c 'import sys, json; r = json.load(sys.stdin); print("생성 토큰 수:", r["eval_count"]); print("초당 토큰:", round(r["eval_count"] / r["eval_duration"] * 1e9, 1)); print("전체 시간(초):", round(r["total_duration"] / 1e9, 1))'
+```
+
+| 필드 | 의미 |
+|---|---|
+| `eval_count` | 생성한 토큰 수 |
+| `eval_duration` | 토큰 생성 시간 (나노초) |
+| `total_duration` | 요청 전체 시간 (나노초) |
+
+**초당 토큰 수**는 웹 서버의 응답 시간에 해당하는 추론 서비스의 핵심 지표다.
