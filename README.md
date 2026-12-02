@@ -17,7 +17,8 @@ VirtualBox VM 한 대에 **kubeadm으로 쿠버네티스 클러스터를 직접 
 | 네트워크 | NAT + 포트포워딩 (호스트 2222 → 게스트 22) |
 | 쿠버네티스 | v1.36.7 (kubeadm, 단일 노드) |
 | 컨테이너 런타임 | containerd (SystemdCgroup = true) |
-| CNI | Cilium 1.20.3 (`ipam.mode=kubernetes`) |
+| CNI | Cilium 1.20.3 (`ipam.mode=kubernetes`, `kubeProxyReplacement=true`) |
+| Gateway | Cilium Gateway API (CRD v1.6.3, hostNetwork 모드, :8080) |
 | Pod CIDR | `10.244.0.0/16` |
 
 ## 진행 단계
@@ -27,7 +28,7 @@ VirtualBox VM 한 대에 **kubeadm으로 쿠버네티스 클러스터를 직접 
 | 1 | VM 준비 · containerd · kubeadm 클러스터 · Cilium | ✅ | [01-cluster-setup](docs/01-cluster-setup.md) |
 | 2 | 첫 앱 배포: Deployment · Service · 자가 치유 | ✅ | [02-first-app](docs/02-first-app.md) |
 | 3 | Ollama 추론 서버 (PV/PVC, 리소스 제한, readinessProbe) | ✅ | [03-ollama](docs/03-ollama.md) |
-| 4 | 일반 Gateway API로 추론 서버 라우팅 | ⏳ | |
+| 4 | 일반 Gateway API로 추론 서버 라우팅 | ✅ | [04-gateway](docs/04-gateway.md) |
 | 5 | Gateway API Inference Extension (vLLM 시뮬레이터) | ⏳ | |
 | 6 | 오토스케일링 · AI 지표 관측 | ⏳ | |
 
@@ -40,15 +41,18 @@ kube-ai-lab/
 │   ├── 01-cluster-setup.md
 │   ├── 02-first-app.md
 │   ├── 03-ollama.md
+│   ├── 04-gateway.md
 │   └── troubleshooting.md  # 겪은 장애와 해결
 ├── scripts/                # 클러스터 구축 스크립트
 │   ├── 01-node-prep.sh
 │   ├── 02-install-containerd.sh
 │   ├── 03-install-kubeadm.sh
-│   └── 04-init-cluster.sh
+│   ├── 04-init-cluster.sh
+│   └── 05-enable-gateway.sh
 └── manifests/              # 쿠버네티스 YAML
     ├── 01-nginx/
-    └── 02-ollama/
+    ├── 02-ollama/
+    └── 03-gateway/
 ```
 
 ## 빠른 재현
@@ -59,6 +63,11 @@ sudo bash scripts/01-node-prep.sh
 sudo bash scripts/02-install-containerd.sh
 sudo bash scripts/03-install-kubeadm.sh
 bash scripts/04-init-cluster.sh        # 일반 사용자로 실행 (내부에서 sudo 사용)
+bash scripts/05-enable-gateway.sh
+
+kubectl apply -f manifests/02-ollama/
+kubectl exec -n ai deploy/ollama -- ollama pull qwen2.5:0.5b
+kubectl apply -f manifests/03-gateway/
 ```
 
 ## 겪은 문제
@@ -67,4 +76,6 @@ bash scripts/04-init-cluster.sh        # 일반 사용자로 실행 (내부에�
 
 - fstab의 swap 줄이 **탭**으로 구분돼 있어 `sed '/ swap /'` 패턴이 매칭되지 않음 → 재부팅 후 swap 부활, kubelet 기동 실패
 - VirtualBox가 Windows 메모리 무결성(Hyper-V) 위에서 느린 모드로 동작 → soft lockup, 리더 선출 실패로 컨트롤 플레인 재시작
+- `ollama/ollama` 이미지가 압축 해제 후 5GB 이상 → `ContainerCreating` 25분
+- `grep`으로 JSON 응답을 자르다가 답변 속 `\"`에서 잘림 → Python `json`으로 파싱
 - `kubeadm init` 중복 실행, apt 저장소 `NO_PUBKEY`, SSH `REMOTE HOST IDENTIFICATION HAS CHANGED`
