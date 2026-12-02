@@ -26,7 +26,7 @@ VirtualBox VM 한 대에 **kubeadm으로 쿠버네티스 클러스터를 직접 
 |---|---|---|---|
 | 1 | VM 준비 · containerd · kubeadm 클러스터 · Cilium | ✅ | [01-cluster-setup](docs/01-cluster-setup.md) |
 | 2 | 첫 앱 배포: Deployment · Service · 자가 치유 | ✅ | [02-first-app](docs/02-first-app.md) |
-| 3 | Ollama 추론 서버 (PV/PVC, 리소스 제한, readinessProbe) | 🔄 | [03-ollama](docs/03-ollama.md) |
+| 3 | Ollama 추론 서버 (PV/PVC, 리소스 제한, readinessProbe) | ✅ | [03-ollama](docs/03-ollama.md) |
 | 4 | 일반 Gateway API로 추론 서버 라우팅 | ⏳ | |
 | 5 | Gateway API Inference Extension (vLLM 시뮬레이터) | ⏳ | |
 | 6 | 오토스케일링 · AI 지표 관측 | ⏳ | |
