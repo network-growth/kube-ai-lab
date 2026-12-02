@@ -19,6 +19,8 @@ VirtualBox VM 한 대에 **kubeadm으로 쿠버네티스 클러스터를 직접 
 | 컨테이너 런타임 | containerd (SystemdCgroup = true) |
 | CNI | Cilium 1.20.3 (`ipam.mode=kubernetes`, `kubeProxyReplacement=true`) |
 | Gateway | Cilium Gateway API (CRD v1.6.3, hostNetwork 모드, :8080) |
+| 추론 게이트웨이 | Agentgateway v1.2.1 + Inference Extension v1.6.0 (llm-d router 차트 v1.0.0) |
+| 패키지 관리 | Helm v4.3.2 |
 | Pod CIDR | `10.244.0.0/16` |
 
 ## 진행 단계
@@ -29,7 +31,7 @@ VirtualBox VM 한 대에 **kubeadm으로 쿠버네티스 클러스터를 직접 
 | 2 | 첫 앱 배포: Deployment · Service · 자가 치유 | ✅ | [02-first-app](docs/02-first-app.md) |
 | 3 | Ollama 추론 서버 (PV/PVC, 리소스 제한, readinessProbe) | ✅ | [03-ollama](docs/03-ollama.md) |
 | 4 | 일반 Gateway API로 추론 서버 라우팅 | ✅ | [04-gateway](docs/04-gateway.md) |
-| 5 | Gateway API Inference Extension (vLLM 시뮬레이터) | ⏳ | |
+| 5 | Gateway API Inference Extension (vLLM 시뮬레이터) · 일반 라우팅과 성능 비교 | ✅ | [05-inference-extension](docs/05-inference-extension.md) |
 | 6 | 오토스케일링 · AI 지표 관측 | ⏳ | |
 
 ## 구조
@@ -42,17 +44,21 @@ kube-ai-lab/
 │   ├── 02-first-app.md
 │   ├── 03-ollama.md
 │   ├── 04-gateway.md
+│   ├── 05-inference-extension.md
 │   └── troubleshooting.md  # 겪은 장애와 해결
 ├── scripts/                # 클러스터 구축 스크립트
 │   ├── 01-node-prep.sh
 │   ├── 02-install-containerd.sh
 │   ├── 03-install-kubeadm.sh
 │   ├── 04-init-cluster.sh
-│   └── 05-enable-gateway.sh
+│   ├── 05-enable-gateway.sh
+│   ├── 06-install-inference.sh
+│   └── 07-load-test.sh
 └── manifests/              # 쿠버네티스 YAML
     ├── 01-nginx/
     ├── 02-ollama/
-    └── 03-gateway/
+    ├── 03-gateway/
+    └── 04-inference/
 ```
 
 ## 빠른 재현
@@ -68,7 +74,22 @@ bash scripts/05-enable-gateway.sh
 kubectl apply -f manifests/02-ollama/
 kubectl exec -n ai deploy/ollama -- ollama pull qwen2.5:0.5b
 kubectl apply -f manifests/03-gateway/
+
+sudo snap install helm --classic
+bash scripts/06-install-inference.sh
 ```
+
+## 주요 결과
+
+같은 추론 서버 4대(빠른 3 + 느린 1)에 요청 24개를 동시 8개씩 보낸 결과 ([상세](docs/05-inference-extension.md#부하-테스트)):
+
+| | 일반 라우팅 (Cilium + Service) | 추론 라우팅 (Agentgateway + EPP) |
+|---|---|---|
+| 최대 응답 시간 | 93.84s / 64.40s | **6.05s / 28.04s** |
+| 평균 응답 시간 | 14.45s / 5.86s | **2.73s / 4.78s** |
+
+- 일반 라우팅은 느린 서버에도 균등하게(정확히 1/4) 요청을 보내 꼬리 지연이 커진다.
+- EPP는 대기열이 쌓인 서버를 피해 꼬리 지연을 줄인다. 단, 판단 기준이 서버 속도가 아니라 **대기열 길이**라서 빠른 서버가 모두 바쁘면 느린 서버로도 보낸다.
 
 ## 겪은 문제
 
